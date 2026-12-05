@@ -12,3 +12,5 @@ exports/*
 data/import/*
 !data/import/README.txt
 config/settings.json
+models/artifacts/*
+!models/artifacts/.gitkeep

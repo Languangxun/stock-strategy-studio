@@ -2,7 +2,7 @@
 
 > 接口版本 1.0 · 适用于股票策略工坊
 > 目标：让任意“次日上涨概率 / 打分模型”以插件形式接入，不修改回测引擎和 GUI。
-> 内置示例：`sm701`（LightGBM，40 维量价技术特征）。
+> 仓库不附带模型权重；请通过 `models/plugins/` 接入你自己的模型。
 
 ---
 
@@ -41,8 +41,7 @@ class MyModel(BaseModel):
         })
 ```
 
-重启 GUI 后，只要某个策略把参数 `model` 指向 `my_model`，即可在界面中选择该模型。
-当前内置的「SM701 概率模型」会读取策略参数中的 `model` 字段。
+重启 GUI 后，任何 `requires_model=True` 的策略都会在「预测模型」下拉中列出该模型。
 
 ---
 
@@ -51,13 +50,8 @@ class MyModel(BaseModel):
 ```text
 models/
 ├── registry.py              # 注册表与插件加载器（勿改）
-├── sm701_model.py           # 内置模型示例
-├── sm701_features.py        # SM701 的 40 维特征实现
 ├── artifacts/
-│   └── sm701/
-│       ├── lgbm_model.txt      # h1 模型
-│       ├── lgbm_model_h5.txt   # h5 模型
-│       └── lgbm_model_h10.txt  # h10 模型
+│   └── <slug>/              # 你的模型文件（本地放置，已被 .gitignore 忽略）
 └── plugins/
     └── your_model.py        # 你的模型插件（自动加载）
 ```
@@ -76,8 +70,8 @@ models/
 
 ```python
 ModelMeta(
-    slug="sm701",                 # 唯一标识，用于策略参数与 GUI 选择
-    name="SM701 LightGBM",        # 展示名称
+    slug="my_model",              # 唯一标识，用于策略参数与 GUI 选择
+    name="我的预测模型",           # 展示名称
     version="1.0",                # 模型版本
     description="...",           # 一句说明
     adjust="hfq",                 # 需要的行情复权口径：qfq / hfq / 空字符串
@@ -89,7 +83,6 @@ ModelMeta(
 - 如果模型训练时使用的是后复权，必须填 `"hfq"`。运行器会额外加载一份后复权行情，
   但交易和图表仍使用界面选择的复权口径。
 - 如果模型对复权不敏感，填 `"qfq"` 可复用交易行情，减少一次网络请求。
-- `sm701` 训练使用后复权数据，因此示例中为 `"hfq"`。
 
 ### 3.2 输入：`bars`
 
@@ -119,8 +112,8 @@ class ModelContext:
     extras: dict                         # 预留扩展字段
 ```
 
-当前 GUI 是单标的模式，`universe` 通常只包含当前股票。SM701 的横截面排名特征
-在单标的场景下退化为中性值 0.5；市场环境特征 `mkt1/mkt5/mkt20/breadth5` 由基准指数近似。
+当前 GUI 是单标的模式，`universe` 通常只包含当前股票。横截面特征（如全市场排名）
+在单标的场景下需要自行退化（例如排名填中性值 0.5），结果应视为演示。
 如果你的模型需要完整截面，可在未来的批量回测扩展中复用 `universe`，无需修改接口。
 
 ### 3.4 输出
@@ -137,8 +130,8 @@ class ModelContext:
 - **严格因果**：第 T 行的分数只能使用 T 日收盘及以前的数据，不能出现未来数据。
 - 可以一次返回整段历史的分数；引擎会按日期与交易行情对齐。
 - 日期缺失时策略层会前向填充最多 5 个交易日；仍缺失则不产生信号。
-- 模型应输出 0~1 分数；内置 SM701 策略会对分数做裁切，NaN 建议在模型内部处理。
-- 若数据不足（例如 SM701 需要至少 65 根 K 线），返回空 DataFrame 或空列即可。
+- 模型应输出 0~1 分数；策略层会对分数做裁切，NaN 建议在模型内部处理。
+- 若数据不足（例如低于策略声明的 `min_bars`），返回空 DataFrame 或空列即可。
 
 ---
 
@@ -147,7 +140,7 @@ class ModelContext:
 ```python
 from models.registry import create_model
 
-model = create_model("sm701")      # 自动传入 models/artifacts/sm701
+model = create_model("my_model")   # 自动传入 models/artifacts/my_model
 model.available()                  # 模型文件是否可用
 model.meta                         # ModelMeta
 pred = model.predict(bars, {}, context)
@@ -156,63 +149,55 @@ pred = model.predict(bars, {}, context)
 - `BaseModel.__init__(artifact_dir)` 可以加载模型文件；不要在导入时做重计算。
 - 建议模型加载失败时抛出 `ModelError`，界面会显示可读错误。
 - 运行器按需加载：只有选中需要模型的策略时才会导入 LightGBM / 加载模型文件。
-- 模型文件不要提交到公共仓库；本项目的 `sm701` 已随项目保留，供本地示例使用。
+- **模型文件不要提交到公共仓库**：放在 `models/artifacts/<slug>/`，
+  该目录内容已被 `.gitignore` 忽略，仅保留 `.gitkeep` 占位。
 
 ---
 
-## 5. SM701 示例
+## 5. 接入 LightGBM 模型（示例）
 
-### 5.1 组成
+仓库不附带任何训练好的模型。下面是一个最小适配器骨架：把你自己的
+LightGBM 模型文件放入 `models/artifacts/my_lgb/`，特征实现写在插件内部
+或你自己的私有模块中。
 
-- 模型：三个 LightGBM `binary` 目标，分别预测 T+1 / T+5 / T+10 上涨概率。
-- 特征：40 维，包含动量、均线、波动、RSI、MACD、KDJ、布林、ATR、量比和横截面排名。
-- 模型文件：`lgbm_model.txt`（h1）、`lgbm_model_h5.txt`、`lgbm_model_h10.txt`。
-- 适配器：`models/sm701_model.py`；特征实现：`models/sm701_features.py`。
-- 策略层：`strategies/builtin.py` 中的 `Sm701Strategy`：h1 触发买卖，h5/h10 共振确认趋势；
-  默认 h1 买入阈值 0.55、卖出阈值 0.45，h5/h10 趋势阈值 0.50。
-- 模型使用后复权行情；交易模拟使用界面选择的复权口径（默认前复权）。
-
-### 5.2 最小适配器
+### 5.1 最小适配器
 
 ```python
+from pathlib import Path
+
+import pandas as pd
+
+from core.model_api import BaseModel, ModelError
+from core.params import ModelMeta
+from models.registry import register_model
+
+
 @register_model
-class Sm701Model(BaseModel):
-    meta = ModelMeta(slug="sm701", name="SM701 LightGBM", adjust="hfq")
+class MyLgbModel(BaseModel):
+    meta = ModelMeta(slug="my_lgb", name="我的 LightGBM", adjust="hfq")
 
     def __init__(self, artifact_dir: Path | None = None):
-        root = artifact_dir or Path(__file__).parent / "artifacts" / "sm701"
-        super().__init__(root)
+        super().__init__(artifact_dir)
         import lightgbm as lgb
-        self.boosters = {
-            "h1": lgb.Booster(model_file=str(root / "lgbm_model.txt")),
-            "h5": lgb.Booster(model_file=str(root / "lgbm_model_h5.txt")),
-            "h10": lgb.Booster(model_file=str(root / "lgbm_model_h10.txt")),
-        }
+        path = self.artifact_dir / "lgbm_model.txt"
+        if not path.exists():
+            raise ModelError(f"模型文件不存在: {path}")
+        self.booster = lgb.Booster(model_file=str(path))
 
     def predict(self, bars, params, context):
-        features = compute_features(bars, context.benchmark)
-        matrix = features[self.boosters["h1"].feature_name()].astype("float32")
-        scores = {h: b.predict(matrix).clip(0, 1) for h, b in self.boosters.items()}
-        return pd.DataFrame({
-            "date": features["date"],
-            "score": scores["h1"],
-            "score_h1": scores["h1"],
-            "score_h5": scores["h5"],
-            "score_h10": scores["h10"],
-            "reason": [
-                f"SM701 P(1/5/10日上涨)={a:.3f}/{b:.3f}/{c:.3f}"
-                for a, b, c in zip(scores["h1"], scores["h5"], scores["h10"])
-            ],
-        })
+        features = my_features(bars)   # 你自己的特征实现，严格因果
+        matrix = features[self.booster.feature_name()].astype("float32")
+        score = self.booster.predict(matrix).clip(0, 1)
+        return pd.DataFrame({"date": features["date"], "score": score})
 ```
 
-### 5.3 特征与口径注意事项
+### 5.2 特征与口径注意事项
 
-- 训练使用后复权价格，`vol20` / `vol60` 等绝对波动特征对价格尺度敏感，
-  因此示例模型声明 `adjust="hfq"`。
-- 单标的回测时，8 个横截面排名特征以 0.5 中性值填充。
-- `mkt1/mkt5/mkt20` 用所选基准指数计算；`breadth5` 用基准指数近 5 日上涨占比近似。
-  这与训练时的全市场口径不完全一致，结果应视为演示而非实盘承诺。
+- 训练若使用后复权价格，绝对波动类特征对价格尺度敏感，
+  模型应声明 `adjust="hfq"`，运行器会自动加载第二份行情。
+- 单标的回测时，横截面排名类特征需要自行退化（如填中性值 0.5）。
+- 市场环境类特征可用 `context.benchmark` 基准指数近似，
+  但这与全市场训练口径不完全一致，结果应视为演示而非实盘承诺。
 - 模型分数只是信号源，最终交易还受阈值、手续费、T+1、整手、止损止盈和资金限制影响。
 
 ---
@@ -220,12 +205,12 @@ class Sm701Model(BaseModel):
 ## 6. 自定义模型检查清单
 
 - [ ] `slug` 唯一，`meta` 为 `ModelMeta`。
-- [ ] `adjust` 与训练数据一致；SM701 使用 `hfq`。
+- [ ] `adjust` 与训练数据一致。
 - [ ] `predict` 输出 `date` 和 0~1 的 `score`。
 - [ ] 特征只使用当日及以前的数据。
 - [ ] 数据不足时安全返回空结果。
-- [ ] 模型文件放 `models/artifacts/<slug>/`，缺失时抛出 `ModelError`。
-- [ ] 在 GUI 中通过「SM701 概率模型」的模型下拉选择，或新增一个使用该模型的策略。
+- [ ] 模型文件放 `models/artifacts/<slug>/`（本地，不入库），缺失时抛出 `ModelError`。
+- [ ] 在 GUI 中通过 `requires_model=True` 策略的模型下拉选择，或新增一个使用该模型的策略。
 - [ ] 用历史样本外区间验证，不只看训练集表现。
 - [ ] 不把包含未来信息的基本面/公告字段错配到信号日。
 
@@ -237,8 +222,8 @@ class Sm701Model(BaseModel):
 A：确认文件在 `models/plugins/`，类使用了 `@register_model`，并且重启了 GUI。
 运行日志会显示插件加载错误。
 
-**Q：SM701 分数一直偏低/偏高？**
-A：检查是否使用后复权行情、股票是否有足够历史数据、基准是否成功加载。
+**Q：模型分数一直偏低/偏高？**
+A：检查行情复权口径是否与 `meta.adjust` 一致、股票是否有足够历史数据、基准是否成功加载。
 单标的横截面退化和市场环境近似也会影响分数。
 
 **Q：策略回测没有交易？**

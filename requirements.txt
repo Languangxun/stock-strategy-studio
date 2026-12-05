@@ -1,6 +1,7 @@
 akshare>=1.17
 pandas>=2.2
 numpy>=1.26
-lightgbm>=4.0
+# 可选：接入 LightGBM 等模型插件时按需安装
+# lightgbm>=4.0
 tkinterdnd2>=0.4
 paramiko>=3.5

@@ -3,9 +3,9 @@
 | 项目 | 内容 |
 |---|---|
 | 产品名称 | 股票策略工坊 |
-| 版本 | **0.1.1** |
+| 版本 | **0.2.0** |
 | 文档版本 | 1.0 |
-| 更新日期 | 2026-10-17 |
+| 更新日期 | 2026-12-05 |
 | 运行形态 | 本地桌面 GUI + 命令行 |
 | 主要语言 | Python 3.10+、Rust |
 | 数据源 | AKShare、本地 SQLite、内置示例行情 |
@@ -32,7 +32,7 @@
 
 股票策略工坊是一个面向 A 股的本地量化研究与回测工具，提供：
 
-1. 单股策略回测：均线、突破、自定义条件策略、SM701 概率模型。
+1. 单股策略回测：均线、突破、自定义条件策略，以及接入模型插件的模型策略。
 2. 全市场逐股回测：从本地数据库扫描 A 股，逐股独立本金回测并汇总。
 3. 可插拔策略与模型接口：自动加载 Python 插件和 JSON 自定义条件策略。
 4. AKShare 多通道行情与本地 SQLite 缓存，本地数据优先。
@@ -60,7 +60,7 @@ flowchart TD
     DataFeed --> Cache
     DataFeed --> AK[AKShare 多通道]
     Runner --> Strategy[策略插件 / 自定义条件]
-    Runner --> Model[模型插件 / SM701]
+    Runner --> Model[模型插件]
     Strategy --> BT[回测引擎]
     Model --> BT
     Market --> Strategy
@@ -118,9 +118,8 @@ stock_strategy_studio/
 │   └── native/libbtcore.so    # Rust 共享库
 ├── models/
 │   ├── registry.py
-│   ├── sm701_model.py
-│   ├── sm701_features.py
-│   └── artifacts/sm701/
+│   ├── artifacts/             # 模型文件（本地放置，不入库）
+│   └── plugins/               # 模型插件
 ├── strategies/
 │   ├── builtin.py
 │   ├── custom.py              # 条件策略解释器
@@ -285,17 +284,16 @@ def predict(bars: pd.DataFrame, params: dict, context: ModelContext) -> pd.DataF
 关键约束：
 
 - 严格因果，不使用未来数据。
-- 模型声明的复权口径（如 SM701 的 hfq）由运行器自动加载。
-- 模型文件放在 `models/artifacts/<slug>/`。
+- 模型声明的复权口径（如 `hfq`）由运行器自动加载。
+- 模型文件放在 `models/artifacts/<slug>/`（本地，不入库）。
 - 模型异常/缺失不影响其他策略。
 
-### 7.3 SM701
+### 7.3 模型插件
 
-- 三个 LightGBM 二分类，分别预测 T+1 / T+5 / T+10 上涨概率。
-- 40 维特征：动量、均线、波动、RSI、MACD、KDJ、BOLL、ATR、量能、横截面排名。
-- 使用后复权数据；单标的回测时横截面排名以 0.5 中性值近似。
-- 策略：h1 触发买卖，h5/h10 共振确认趋势；h1 阈值 0.55/0.45，h5/h10 趋势阈值 0.50（可在界面调整）。
-- 仅作接口示例，不代表策略有效性承诺。
+- 仓库不附带模型权重与私有特征；接入方式见 `docs/MODEL_API.md`。
+- 模型输出 0~1 分数，阈值与风控属于策略层。
+- 单标的回测时横截面类特征需自行退化（如排名填中性值），市场环境可用基准指数近似。
+- 模型仅作信号源，不代表策略有效性承诺。
 
 ---
 
@@ -350,7 +348,7 @@ Rust 负责逐日撮合和资金曲线，Python 负责信号、基准、交易�
 5. 汇总：覆盖数、成功/跳过、平均/中位收益、正收益占比、平均回撤、跑赢基准比例。
 6. 结果表支持列排序；导出 `stocks.csv`、`summary.json`、`report.md`。
 
-若模型策略需要不同复权口径（如 SM701 hfq），股票池会取两种行情的交集。
+若模型策略需要不同复权口径（如模型声明 `hfq`），股票池会取两种行情的交集。
 
 ---
 
@@ -428,7 +426,7 @@ core.quant_generator.generate_quant_project()
 
 - 生成的文件在 `exports/quant/akquant_<策略>_<代码>_<时间>/`。
 - 生成物包含参考回测交易和指标，便于与桌面回测对照。
-- 任意策略（内置、自定义条件、SM701）都可以生成，因为信号来自桌面策略引擎。
+- 任意策略（内置、自定义条件、模型插件策略）都可以生成，因为信号来自桌面策略引擎。
 
 ### 11.2 AKQuant 架构
 
@@ -493,7 +491,7 @@ cd ~/桌面/stock_strategy_studio
 
 ```bash
 .venv/bin/python cli.py --list-strategies
-.venv/bin/python cli.py --symbol sz000001 --strategy sm701 --offline
+.venv/bin/python cli.py --symbol sz000001 --strategy dual_ma --offline
 ```
 
 ---
@@ -504,10 +502,10 @@ cd ~/桌面/stock_strategy_studio
 .venv/bin/python -m unittest discover -s tests -v
 ```
 
-当前 38 项测试覆盖：
+当前 35 项测试覆盖：
 
 - 数据缓存与离线示例
-- SM701 特征与预测
+- 模型注册、插件发现与加载错误隔离
 - 策略注册、自定义条件、指标库
 - Python/Rust 回测一致性
 - 回测 T+1/整手/费用/风控
@@ -543,7 +541,7 @@ cd ~/桌面/stock_strategy_studio
 
 - 全市场回测是**逐股独立**口径，不是组合资金/持仓回测。
 - 日线级近似：不模拟盘中滑点、涨跌停排队、停牌、除权细节。
-- SM701 在单标的场景下横截面排名使用中性值，市场环境用基准指数近似。
+- 单标的场景下模型横截面特征需自行退化，市场环境用基准指数近似。
 - 图形界面使用 Tkinter，未做多语言和移动端适配。
 - Rust 预编译库与平台/CPU 相关；不支持时自动回退 Python。
 - 自定义条件编辑器只支持技术指标，不支持直接嵌套模型信号。
@@ -553,6 +551,14 @@ cd ~/桌面/stock_strategy_studio
 ---
 
 ## 17. 版本历史
+
+### 0.2.0（2026-12-05）
+
+- 开源清理：移除内置 SM701 模型权重、特征实现与配套策略，仓库不再携带任何
+  模型/私有特征资产；`models/artifacts/` 内容加入 `.gitignore`。
+- 模型接入完全走 `models/plugins/` 插件机制；无模型时规则策略与自定义条件策略照常可用。
+- GUI 默认策略改为双均线趋势；测试改为通用模型注册表/插件机制测试。
+- `lightgbm` 改为可选依赖；文档同步更新。
 
 ### 0.1.1（2026-10-17）
 
@@ -564,7 +570,7 @@ cd ~/桌面/stock_strategy_studio
 
 ### 0.1.0（2026-10-17）
 
-- AKShare 单股行情、SQLite 缓存、SM701 模型示例。
+- AKShare 单股行情、SQLite 缓存、模型接口与插件机制。
 - 单股回测、自定义条件策略、42 个指标。
 - 高对比 GUI、K 线缩放/拖拽、交易明细分页。
 - 全市场逐股回测。

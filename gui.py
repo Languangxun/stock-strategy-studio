@@ -74,7 +74,7 @@ SESSION_FILE = CONFIG_DIR / "last_session.json"
 DATA_DIR = PROJECT_ROOT / "data"
 IMPORT_DIR = DATA_DIR / "import"
 IMPORT_DIR.mkdir(parents=True, exist_ok=True)
-APP_VERSION = "0.1.1"
+APP_VERSION = "0.2.0"
 
 
 def choose_font(root: tk.Misc) -> str:
@@ -3545,7 +3545,7 @@ class StrategyStudio(ROOT_BASE):
         self.strategy_meta_map = {meta.name: meta for meta in metas}
         names = [meta.name for meta in metas]
         self.strategy_combo.configure(values=names)
-        saved_slug = self.session.get("strategy", "sm701")
+        saved_slug = self.session.get("strategy", "dual_ma")
         selected = next((meta.name for meta in metas if meta.slug == saved_slug), names[0] if names else "")
         if selected:
             self.var_strategy_name.set(selected)

@@ -1,73 +1,113 @@
 from __future__ import annotations
 
+import tempfile
 import unittest
 from pathlib import Path
 
 import pandas as pd
 
-from core.model_api import ModelContext
-from models.registry import create_model, list_models
-from models.sm701_features import FEATURES_SM701, compute_features
+from core.model_api import BaseModel, ModelContext
+from core.params import ModelMeta
+from models import registry
+from models.registry import (
+    ARTIFACT_DIR,
+    create_model,
+    get_model_meta,
+    register_model,
+)
 
 
-ROOT = Path(__file__).resolve().parent.parent
+class _DummyModel(BaseModel):
+    """测试用最小模型：20 日动量映射为 0~1 分数，无任何外部文件。"""
+
+    meta = ModelMeta(
+        slug="dummy_test_model",
+        name="测试模型",
+        version="1.0",
+        description="单元测试专用动量示例",
+        adjust="qfq",
+    )
+
+    def predict(self, bars: pd.DataFrame, params: dict, context: ModelContext) -> pd.DataFrame:
+        import numpy as np
+
+        close = bars["close"].astype(float)
+        score = (1.0 / (1.0 + np.exp(-close.pct_change(20) * 20))).fillna(0.5)
+        return pd.DataFrame(
+            {
+                "date": pd.to_datetime(bars["date"]).dt.normalize(),
+                "score": score,
+                "reason": [f"动量分 {v:.3f}" for v in score],
+            }
+        )
 
 
 class ModelApiTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.bars = pd.read_csv(ROOT / "sample_data" / "sz000001_hfq.csv")
-        cls.bench = pd.read_csv(ROOT / "sample_data" / "sh000001.csv")
-        cls.context = ModelContext(benchmark=cls.bench, universe={"sz000001": cls.bars})
-
-    def test_registry_and_model_loads(self):
-        slugs = {meta.slug for meta in list_models()}
-        self.assertIn("sm701", slugs)
-        model = create_model("sm701")
-        self.assertTrue(model.available())
-        self.assertEqual(model.meta.adjust, "hfq")
-
-    def test_features_are_complete_and_causal_length(self):
-        features = compute_features(self.bars, self.bench)
-        self.assertEqual(len(features.columns), len(FEATURES_SM701) + 1)
-        self.assertEqual(list(features.columns), ["date", *FEATURES_SM701])
-        self.assertFalse(features[FEATURES_SM701].isna().any().any())
-        self.assertGreater(len(features), 1500)
-        first = features.iloc[0]
-        self.assertAlmostEqual(float(first["r_ret5"]), 0.5)
-        self.assertTrue(pd.Timestamp(features.iloc[-1]["date"]) <= pd.Timestamp("2026-10-16"))
-
-    def test_predictions(self):
-        model = create_model("sm701")
-        pred = model.predict(self.bars, {}, self.context)
-        self.assertFalse(pred.empty)
-        self.assertEqual(
-            set(pred.columns), {"date", "score", "score_h1", "score_h5", "score_h10", "reason"}
+        cls.bars = pd.read_csv(
+            Path(__file__).resolve().parent.parent / "sample_data" / "sz000001_qfq.csv"
         )
-        for col in ("score", "score_h1", "score_h5", "score_h10"):
-            self.assertTrue((pred[col] >= 0).all())
-            self.assertTrue((pred[col] <= 1).all())
-        self.assertTrue((pred["score"] == pred["score_h1"]).all())
-        self.assertTrue(pred["reason"].str.contains("SM701").all())
-        self.assertTrue(pred["reason"].str.contains("1/5/10").all())
-        again = model.predict(self.bars, {}, self.context)
-        self.assertAlmostEqual(float(pred.iloc[-1]["score"]), float(again.iloc[-1]["score"]))
 
-    def test_mixed_datetime_resolution(self):
-        bars = self.bars.copy()
-        bench = self.bench.copy()
-        bars["date"] = pd.to_datetime(bars["date"]).astype("datetime64[us]")
-        bench["date"] = pd.to_datetime(bench["date"]).astype("datetime64[s]")
-        features = compute_features(bars, bench)
-        self.assertGreater(len(features), 1500)
-        model = create_model("sm701")
-        pred = model.predict(bars, {}, ModelContext(benchmark=bench))
-        self.assertFalse(pred.empty)
+    def test_register_and_create(self):
+        register_model(_DummyModel)
+        try:
+            meta = get_model_meta("dummy_test_model")
+            self.assertIsNotNone(meta)
+            self.assertEqual(meta.adjust, "qfq")
+            model = create_model("dummy_test_model")
+            self.assertTrue(model.available())
+            self.assertEqual(model.artifact_dir, ARTIFACT_DIR / "dummy_test_model")
+            pred = model.predict(self.bars, {}, ModelContext())
+            self.assertFalse(pred.empty)
+            self.assertEqual(set(pred.columns), {"date", "score", "reason"})
+            self.assertTrue(pred["score"].between(0, 1).all())
+            self.assertEqual(len(pred), len(self.bars))
+        finally:
+            registry._REGISTRY.pop("dummy_test_model", None)
 
-    def test_short_history_returns_empty(self):
-        model = create_model("sm701")
-        pred = model.predict(self.bars.head(20), {}, self.context)
-        self.assertTrue(pred.empty)
+    def test_unknown_slug_raises(self):
+        with self.assertRaises(KeyError):
+            create_model("no_such_model_slug")
+
+    def test_plugin_discovery_and_error_isolation(self):
+        """插件目录自动发现：坏插件只记录错误，不影响好插件加载。"""
+        saved_dir = registry.PLUGIN_DIR
+        saved_loaded = registry._LOADED
+        saved_errors = list(registry.LOAD_ERRORS)
+        saved_registry = dict(registry._REGISTRY)
+        try:
+            with tempfile.TemporaryDirectory() as tmp:
+                plugin_dir = Path(tmp)
+                (plugin_dir / "good_plugin.py").write_text(
+                    "from core.model_api import BaseModel\n"
+                    "from core.params import ModelMeta\n"
+                    "from models.registry import register_model\n"
+                    "import pandas as pd\n"
+                    "\n"
+                    "@register_model\n"
+                    "class GoodPluginModel(BaseModel):\n"
+                    "    meta = ModelMeta(slug='good_plugin_model', name='好插件', adjust='qfq')\n"
+                    "    def predict(self, bars, params, context):\n"
+                    "        return pd.DataFrame({'date': bars['date'], 'score': 0.5})\n",
+                    encoding="utf-8",
+                )
+                (plugin_dir / "bad_plugin.py").write_text(
+                    "raise RuntimeError('故意损坏的插件')\n", encoding="utf-8"
+                )
+                registry.PLUGIN_DIR = plugin_dir
+                registry._LOADED = False
+                registry.LOAD_ERRORS.clear()
+                registry._REGISTRY.clear()
+                registry.ensure_loaded()
+                self.assertIsNotNone(get_model_meta("good_plugin_model"))
+                self.assertTrue(any("bad_plugin.py" in e for e in registry.LOAD_ERRORS))
+        finally:
+            registry.PLUGIN_DIR = saved_dir
+            registry._LOADED = saved_loaded
+            registry.LOAD_ERRORS[:] = saved_errors
+            registry._REGISTRY.clear()
+            registry._REGISTRY.update(saved_registry)
 
 
 if __name__ == "__main__":

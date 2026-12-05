@@ -5,11 +5,9 @@ from pathlib import Path
 
 import pandas as pd
 
-from core.model_api import ModelContext
 from core.params import normalize_params
 from core.strategy_api import StrategyContext
 from core.runner import RunRequest, execute
-from models.registry import create_model
 from strategies.registry import create_strategy, get_strategy_meta, list_strategies
 
 
@@ -20,12 +18,11 @@ class StrategyTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.bars = pd.read_csv(ROOT / "sample_data" / "sz000001_qfq.csv")
-        cls.bars_hfq = pd.read_csv(ROOT / "sample_data" / "sz000001_hfq.csv")
         cls.bench = pd.read_csv(ROOT / "sample_data" / "sh000001.csv")
 
     def test_registry(self):
         slugs = {meta.slug for meta in list_strategies()}
-        self.assertTrue({"dual_ma", "breakout", "sm701", "example_rsi"}.issubset(slugs))
+        self.assertTrue({"dual_ma", "breakout", "example_rsi"}.issubset(slugs))
         self.assertIsNotNone(get_strategy_meta("dual_ma"))
 
     def test_rule_strategies_signal_shape(self):
@@ -50,36 +47,20 @@ class StrategyTest(unittest.TestCase):
         signals = strategy.generate(self.bars, params, StrategyContext())
         self.assertGreater(int(signals["entry"].sum()), 0)
 
-    def test_sm701_strategy_with_model(self):
-        meta = get_strategy_meta("sm701")
-        strategy = create_strategy("sm701")
-        model = create_model("sm701")
-        context = StrategyContext(
-            benchmark=self.bench,
-            model=model,
-            model_bars=self.bars_hfq,
-            model_context=ModelContext(benchmark=self.bench),
-        )
-        params = normalize_params(meta.params, meta.defaults())
-        signals = strategy.generate(self.bars, params, context)
-        self.assertEqual(len(signals), len(self.bars))
-        self.assertGreater(int(signals["entry"].sum()), 0)
-        self.assertGreater(int(signals["exit"].sum()), 0)
-
     def test_offline_runner(self):
         output = execute(
             RunRequest(
                 symbol="sz000001",
                 start="2023-01-01",
                 end="2026-10-16",
-                strategy="sm701",
+                strategy="dual_ma",
                 strategy_params={},
                 offline=True,
             ),
             progress=lambda _message: None,
         )
         self.assertGreater(output.result.metrics["trade_count"], 0)
-        self.assertIsNotNone(output.model_meta)
+        self.assertIsNone(output.model_meta)
         self.assertGreater(output.result.metrics["n_days"], 900)
         self.assertEqual(len(output.bars), output.result.metrics["n_days"])
         self.assertTrue(output.latest_signal is not None)

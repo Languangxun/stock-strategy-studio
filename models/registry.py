@@ -46,8 +46,6 @@ def ensure_loaded() -> None:
     if _LOADED:
         return
     _LOADED = True
-    from models import sm701_model  # noqa: F401
-
     _load_plugins()
 
 
